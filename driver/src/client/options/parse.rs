@@ -144,6 +144,7 @@ impl ClientOptions {
             ))]
             compressors: conn_str.compressors,
             connect_timeout: conn_str.connect_timeout,
+            default_query_settings: None,
             retry_reads: conn_str.retry_reads,
             retry_writes: conn_str.retry_writes,
             server_monitoring_mode: conn_str.server_monitoring_mode,

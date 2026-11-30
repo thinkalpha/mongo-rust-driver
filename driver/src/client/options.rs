@@ -698,6 +698,27 @@ pub struct ClientOptions {
     /// By default, no default database is specified.
     pub default_database: Option<String>,
 
+    /// The `querySettings` document to append to `find`, `aggregate`, and `distinct` commands
+    /// issued by this client when the command does not already include a `querySettings` field.
+    ///
+    /// This includes commands executed within transactions and operations built on these
+    /// commands, such as `find_one`, `count_documents`, and change streams. Aggregations that
+    /// write data, e.g. through `$out` or `$merge`, are still `aggregate` commands and are
+    /// affected. Commands of other types, including `getMore` and the `insert`, `update`,
+    /// `delete`, and `findAndModify` commands, are unaffected, and raw commands run through
+    /// [`Database::run_command`](../struct.Database.html#method.run_command) or
+    /// [`Database::run_cursor_command`](../struct.Database.html#method.run_cursor_command) are
+    /// affected only when the raw command itself is a `find`, `aggregate`, or `distinct`
+    /// command.
+    ///
+    /// The `querySettings` command field is only supported on MongoDB 9.0 and above; sending it
+    /// to older server versions will cause an error.
+    ///
+    /// This option can only be set programmatically; it is not part of the connection string
+    /// option set.
+    #[serde(skip)]
+    pub default_query_settings: Option<Document>,
+
     /// Overrides the default "mongodb" service name for SRV lookup in both discovery and polling
     pub srv_service_name: Option<String>,
 

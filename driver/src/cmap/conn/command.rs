@@ -5,7 +5,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use super::wire::{message::DocumentSequence, Message};
 use crate::{
     bson::{Document, RawDocument, RawDocumentBuf},
-    bson_compat::{deserialize_from_slice, Utf8Lossy},
+    bson_compat::{cstr, deserialize_from_slice, Utf8Lossy},
     bson_util::get_u64_raw,
     client::{options::ServerApi, ClusterTime},
     error::{
@@ -214,6 +214,27 @@ impl Command {
             inner.after_cluster_time = Some(operation_time);
         }
     }
+
+    /// Appends the given `querySettings` document to a `find`, `aggregate`, or `distinct`
+    /// command that does not already include a `querySettings` field, preserving the rest of
+    /// the command's raw BSON. Commands of other types are left unchanged.
+    pub(crate) fn apply_default_query_settings(
+        &mut self,
+        query_settings: Option<&Document>,
+    ) -> Result<()> {
+        let Some(query_settings) = query_settings else {
+            return Ok(());
+        };
+        if !matches!(self.name.as_str(), "find" | "aggregate" | "distinct") {
+            return Ok(());
+        }
+        if self.body.get("querySettings")?.is_some() {
+            return Ok(());
+        }
+        let raw = crate::bson_compat::serialize_to_raw_document_buf(query_settings)?;
+        self.body.append(cstr!("querySettings"), raw);
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -358,5 +379,110 @@ impl RawCommandResponse {
 
     pub(crate) fn into_raw_document_buf(self) -> RawDocumentBuf {
         self.raw
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::{
+        bson::{doc, rawdoc, Document, RawDocumentBuf},
+        bson_compat::serialize_to_raw_document_buf,
+        cmap::Command,
+    };
+
+    fn default_query_settings() -> Document {
+        doc! { "queryKnobs": { "noTableScan": true } }
+    }
+
+    fn find_command(body: RawDocumentBuf) -> Command {
+        Command::new_raw("find", "testdb", body)
+    }
+
+    fn empty_body() -> RawDocumentBuf {
+        rawdoc! { "find": "coll", "filter": {} }
+    }
+
+    fn get_query_settings(body: &RawDocumentBuf) -> Option<Document> {
+        match body.get("querySettings") {
+            Ok(Some(value)) => value.as_document().map(|d| d.try_into().unwrap()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn default_applied_to_query_commands() {
+        for name in ["find", "aggregate", "distinct"] {
+            let mut command = Command::new_raw(name, "testdb", empty_body());
+            command
+                .apply_default_query_settings(Some(&default_query_settings()))
+                .unwrap();
+            assert_eq!(
+                get_query_settings(&command.body),
+                Some(default_query_settings())
+            );
+        }
+    }
+
+    #[test]
+    fn default_not_applied_to_non_query_commands() {
+        for name in [
+            "getMore",
+            "insert",
+            "update",
+            "delete",
+            "findAndModify",
+            "listCollections",
+            "listIndexes",
+            "createIndexes",
+            "ping",
+            "hello",
+            "killCursors",
+        ] {
+            let mut command = Command::new_raw(name, "testdb", empty_body());
+            command
+                .apply_default_query_settings(Some(&default_query_settings()))
+                .unwrap();
+            assert!(
+                get_query_settings(&command.body).is_none(),
+                "expected no querySettings in {name} command"
+            );
+        }
+    }
+
+    #[test]
+    fn existing_query_settings_preserved() {
+        let explicit = doc! { "queryKnobs": { "noTableScan": false } };
+        let original = doc! {
+            "find": "coll",
+            "filter": {},
+            "querySettings": &explicit,
+        };
+        let body_before = serialize_to_raw_document_buf(&original).unwrap();
+        let mut command = find_command(body_before.clone());
+
+        command
+            .apply_default_query_settings(Some(&default_query_settings()))
+            .unwrap();
+
+        // No field is added or replaced when querySettings is already present.
+        assert_eq!(body_before.as_bytes(), command.body.as_bytes());
+        assert_eq!(get_query_settings(&command.body), Some(explicit));
+    }
+
+    #[test]
+    fn absent_default_changes_nothing() {
+        let body_before = empty_body();
+        let mut command = find_command(body_before.clone());
+        command.apply_default_query_settings(None).unwrap();
+        assert_eq!(body_before.as_bytes(), command.body.as_bytes());
+    }
+
+    #[test]
+    fn serialization_error_is_propagated() {
+        let mut malformed = Document::new();
+        malformed.insert("bad\0key", 1);
+        let mut command = find_command(empty_body());
+        let result = command.apply_default_query_settings(Some(&malformed));
+        assert!(result.is_err(), "expected a serialization error to be returned");
     }
 }

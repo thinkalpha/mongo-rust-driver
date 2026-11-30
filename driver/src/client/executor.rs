@@ -817,6 +817,7 @@ impl Client {
         let stream_description = connection.stream_description()?;
         let is_sharded = stream_description.initial_server_type == ServerType::Mongos;
         let mut cmd = op.build(stream_description)?;
+        cmd.apply_default_query_settings(self.options().default_query_settings.as_ref())?;
         // Clear inherited read/writeconcern when in a transaction
         if session.as_ref().is_some_and(|s| s.in_transaction()) {
             cmd.clear_concerns();
